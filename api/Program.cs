@@ -1,7 +1,9 @@
 using System.Text.Json.Serialization;
+using k8s;
 using Microsoft.EntityFrameworkCore;
 using SenCloud.Api.Data;
 using SenCloud.Api.Endpoints;
+using SenCloud.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -13,6 +15,11 @@ builder.Services.AddDbContext<SenCloudDbContext>(options =>
 // Send enums as text in JSON ("Pending") instead of numbers (0)
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+
+// Kubernetes client: reads ~/.kube/config (the same file kubectl uses)
+builder.Services.AddSingleton<IKubernetes>(_ =>
+    new Kubernetes(KubernetesClientConfiguration.BuildDefaultConfig()));
+builder.Services.AddScoped<KubernetesDeployer>();
 
 var app = builder.Build();
 

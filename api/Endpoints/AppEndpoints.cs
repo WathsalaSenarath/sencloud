@@ -2,15 +2,14 @@ using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using SenCloud.Api.Data;
 using SenCloud.Api.Models;
+using SenCloud.Api.Services; 
 
 namespace SenCloud.Api.Endpoints;
 
-// What the client sends when creating an app
 public record CreateAppRequest(string Name, string Image, int? Port);
 
 public static partial class AppEndpoints
 {
-    // Kubernetes "DNS label": lowercase letters, digits, dashes; starts/ends with a letter or digit
     [GeneratedRegex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")]
     private static partial Regex DnsLabel();
 
@@ -18,18 +17,17 @@ public static partial class AppEndpoints
     {
         var group = routes.MapGroup("/apps");
 
-        // GET /apps — list all apps, newest first
         group.MapGet("/", async (SenCloudDbContext db) =>
             await db.Apps.OrderByDescending(a => a.CreatedAt).ToListAsync());
 
-        // GET /apps/{name} — one app, or 404
         group.MapGet("/{name}", async (string name, SenCloudDbContext db) =>
             await db.Apps.FirstOrDefaultAsync(a => a.Name == name) is { } found
                 ? Results.Ok(found)
                 : Results.NotFound());
 
-        // POST /apps — validate, save, return 201 Created
-        group.MapPost("/", async (CreateAppRequest request, SenCloudDbContext db) =>
+        // POST /apps — validate, save, then deploy
+        group.MapPost("/", async (CreateAppRequest request, SenCloudDbContext db,
+            KubernetesDeployer deployer, ILogger<KubernetesDeployer> logger) => 
         {
             var errors = new Dictionary<string, string[]>();
 
@@ -53,7 +51,46 @@ public static partial class AppEndpoints
             db.Apps.Add(app);
             await db.SaveChangesAsync();
 
-            return Results.Created($"/apps/{app.Name}", app);
+            return await DeployAndTrackAsync(app, db, deployer, logger, created: true); 
         });
+
+        //POST /apps/{name}/deploy — (re)deploy an app that already exists
+        group.MapPost("/{name}/deploy", async (string name, SenCloudDbContext db,
+            KubernetesDeployer deployer, ILogger<KubernetesDeployer> logger) =>
+        {
+            var app = await db.Apps.FirstOrDefaultAsync(a => a.Name == name);
+            if (app is null)
+                return Results.NotFound();
+
+            return await DeployAndTrackAsync(app, db, deployer, logger, created: false);
+        });
+    }
+
+    // deploy to Kubernetes and keep the status in the database up to date
+    private static async Task<IResult> DeployAndTrackAsync(App app, SenCloudDbContext db,
+        KubernetesDeployer deployer, ILogger logger, bool created)
+    {
+        app.Status = AppStatus.Deploying;
+        await db.SaveChangesAsync();
+
+        try
+        {
+            await deployer.DeployAsync(app);
+            app.Status = AppStatus.Running;
+            await db.SaveChangesAsync();
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Deploying app {AppName} failed", app.Name);
+            app.Status = AppStatus.Failed;
+            await db.SaveChangesAsync();
+            return Results.Problem(
+                title: "Deployment failed",
+                detail: ex.Message,
+                statusCode: StatusCodes.Status502BadGateway);
+        }
+
+        var body = new { app, url = $"http://{deployer.HostFor(app)}" };
+        return created ? Results.Created($"/apps/{app.Name}", body) : Results.Ok(body);
     }
 }
