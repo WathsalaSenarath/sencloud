@@ -1,21 +1,18 @@
-using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using SenCloud.Api.Data;
 using SenCloud.Api.Models;
 using SenCloud.Api.Services;
+using SenCloud.Api.Validation;
 
 namespace SenCloud.Api.Endpoints;
 
 /// <summary>Create an app from either a ready-made image or a Git repository (exactly one).</summary>
 public record CreateAppRequest(string Name, string? Image, string? GitUrl, int? Port);
 
-public static partial class AppEndpoints
+public static class AppEndpoints
 {
     private static readonly DeploymentStatus[] InProgress =
         [DeploymentStatus.Queued, DeploymentStatus.Building, DeploymentStatus.Deploying];
-
-    [GeneratedRegex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")]
-    private static partial Regex DnsLabel();
 
     public static void MapAppEndpoints(this IEndpointRouteBuilder routes)
     {
@@ -63,39 +60,20 @@ public static partial class AppEndpoints
         group.MapPost("/", async (CreateAppRequest request, SenCloudDbContext db,
             KubernetesDeployer deployer, BuildQueue buildQueue, ILogger<KubernetesDeployer> logger) =>
         {
-            var errors = new Dictionary<string, string[]>();
-
-            if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 63 || !DnsLabel().IsMatch(request.Name))
-                errors["name"] = ["Use 1-63 lowercase letters, digits or '-', starting and ending with a letter or digit."];
-
-            var hasImage = !string.IsNullOrWhiteSpace(request.Image);
-            var hasGitUrl = !string.IsNullOrWhiteSpace(request.GitUrl);
-
-            if (hasImage == hasGitUrl)
-                errors["source"] = ["Send either 'image' or 'gitUrl' (exactly one)."];
-
-            if (hasImage && request.Image!.Length > 255)
-                errors["image"] = ["Image can be at most 255 characters, e.g. 'nginx' or 'nginx:1.27'."];
-
-            if (hasGitUrl && !IsValidGitUrl(request.GitUrl!))
-                errors["gitUrl"] = ["Use a public https URL, e.g. 'https://github.com/user/repo' (max 500 characters)."];
-
-            var port = request.Port ?? 80;
-            if (port is < 1 or > 65535)
-                errors["port"] = ["Port must be between 1 and 65535."];
-
+            var errors = AppValidation.Validate(request);
             if (errors.Count > 0)
                 return Results.ValidationProblem(errors);
 
             if (await db.Apps.AnyAsync(a => a.Name == request.Name))
                 return Results.Conflict(new { error = $"An app named '{request.Name}' already exists." });
 
+            var hasGitUrl = !string.IsNullOrWhiteSpace(request.GitUrl);
             var app = new App
             {
                 Name = request.Name,
-                Image = hasImage ? request.Image!.Trim() : "", // set by the build for Git apps
+                Image = hasGitUrl ? "" : request.Image!.Trim(), // set by the build for Git apps
                 GitUrl = hasGitUrl ? request.GitUrl!.Trim() : null,
-                Port = port,
+                Port = request.Port ?? 80,
             };
             db.Apps.Add(app);
             await db.SaveChangesAsync();
@@ -122,12 +100,6 @@ public static partial class AppEndpoints
                 : await DeployImageAsync(app, db, deployer, logger, created: false);
         });
     }
-
-    // Restricting to https blocks local paths (file://) and other protocols git would accept
-    private static bool IsValidGitUrl(string url) =>
-        url.Length <= 500
-        && Uri.TryCreate(url, UriKind.Absolute, out var uri)
-        && uri.Scheme == Uri.UriSchemeHttps;
 
     private static async Task<IResult> QueueBuildAsync(App app, SenCloudDbContext db,
         BuildQueue buildQueue, KubernetesDeployer deployer)

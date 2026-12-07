@@ -1,7 +1,6 @@
 using k8s.Autorest;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
-using SenCloud.Api.Infrastructure;
 
 namespace SenCloud.Api.Infrastructure;
 
