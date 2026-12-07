@@ -27,7 +27,7 @@ public partial class CommandRunner(ILogger<CommandRunner> logger)
         var commandLine = $"{fileName} {string.Join(' ', psi.ArgumentList)}";
         logger.LogInformation("Running: {CommandLine}", commandLine);
         if (log is not null)
-            await log($"$ {commandLine}\n");
+            await log(StripColour($"$ {commandLine}\n"));
 
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException($"Could not start {fileName}");
@@ -50,7 +50,7 @@ public partial class CommandRunner(ILogger<CommandRunner> logger)
 
         // Tools like docker write progress to stderr, so both streams belong in the build log
         if (log is not null)
-            await log(AnsiCodes().Replace(output + error, ""));
+            await log(StripColour(output + error));
 
         if (process.ExitCode != 0)
             throw new InvalidOperationException(
@@ -62,7 +62,9 @@ public partial class CommandRunner(ILogger<CommandRunner> logger)
     // Terminal colour codes (e.g. from k3d) are noise in a stored log
     [GeneratedRegex(@"\x1B\[[0-9;]*[A-Za-z]")]
     private static partial Regex AnsiCodes();
-    
+
+    private static string StripColour(string text) => AnsiCodes().Replace(text, "");
+
     // The end of the output is where tools usually report the actual error
     private static string Tail(string text, int max = 1000) =>
         text.Length <= max ? text.Trim() : text[^max..].Trim();
