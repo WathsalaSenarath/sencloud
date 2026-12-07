@@ -29,6 +29,37 @@ public static partial class AppEndpoints
                 ? Results.Ok(found)
                 : Results.NotFound());
 
+        // Runtime output of the app's current pod, as plain text
+        group.MapGet("/{name}/logs", async (string name, int? tail, SenCloudDbContext db,
+            KubernetesDeployer deployer, CancellationToken ct) =>
+        {
+            var app = await db.Apps.FirstOrDefaultAsync(a => a.Name == name, ct);
+            if (app is null)
+                return Results.NotFound();
+
+            var logs = await deployer.GetLogsAsync(app, Math.Clamp(tail ?? 200, 1, 2000), ct);
+            return Results.Text(logs, "text/plain; charset=utf-8");
+        });
+
+        group.MapDelete("/{name}", async (string name, SenCloudDbContext db,
+            KubernetesDeployer deployer, CancellationToken ct) =>
+        {
+            var app = await db.Apps.FirstOrDefaultAsync(a => a.Name == name, ct);
+            if (app is null)
+                return Results.NotFound();
+
+            // A build still running would write to rows that no longer exist
+            if (await db.Deployments.AnyAsync(d => d.AppId == app.Id && InProgress.Contains(d.Status), ct))
+                return Results.Conflict(new { error = $"'{name}' has a deployment in progress. Try again when it finishes." });
+
+            // Kubernetes first: if it fails, the app stays in the database and the delete can be retried
+            await deployer.DeleteAsync(app, ct);
+
+            db.Apps.Remove(app);
+            await db.SaveChangesAsync(ct);
+            return Results.NoContent();
+        });
+
         group.MapPost("/", async (CreateAppRequest request, SenCloudDbContext db,
             KubernetesDeployer deployer, BuildQueue buildQueue, ILogger<KubernetesDeployer> logger) =>
         {

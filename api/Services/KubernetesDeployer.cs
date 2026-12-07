@@ -1,6 +1,8 @@
 using k8s;
 using k8s.Models;
 using SenCloud.Api.Models;
+using System.Net;
+using k8s.Autorest;
 
 namespace SenCloud.Api.Services;
 
@@ -120,5 +122,52 @@ public class KubernetesDeployer(IKubernetes k8s, IConfiguration config)
         await k8s.NetworkingV1.PatchNamespacedIngressAsync(
             new V1Patch(ingress, V1Patch.PatchType.ApplyPatch), app.Name, Namespace,
             fieldManager: FieldManager, force: true, cancellationToken: ct);
+    }
+
+    public async Task<string> GetLogsAsync(App app, int tailLines, CancellationToken ct = default)
+    {
+        var pods = await k8s.CoreV1.ListNamespacedPodAsync(
+            Namespace, labelSelector: $"app.kubernetes.io/name={app.Name}", cancellationToken: ct);
+
+        // During a rollout the previous pod can briefly coexist; the newest one runs the current version
+        var pod = pods.Items.OrderByDescending(p => p.Metadata.CreationTimestamp).FirstOrDefault();
+        if (pod is null)
+            return "";
+
+        try
+        {
+            using var stream = await k8s.CoreV1.ReadNamespacedPodLogAsync(
+                pod.Metadata.Name, Namespace, tailLines: tailLines, timestamps: true, cancellationToken: ct);
+            using var reader = new StreamReader(stream);
+            return await reader.ReadToEndAsync(ct);
+        }
+        catch (HttpOperationException ex) when (ex.Response.StatusCode == HttpStatusCode.BadRequest)
+        {
+            // Kubernetes rejects log requests while the container is still starting
+            return $"Pod {pod.Metadata.Name} is not ready yet.";
+        }
+    }
+
+        public async Task DeleteAsync(App app, CancellationToken ct = default)
+    {
+        // Reverse order of creation: stop routing traffic before removing the workload
+        await IgnoreNotFoundAsync(() =>
+            k8s.NetworkingV1.DeleteNamespacedIngressAsync(app.Name, Namespace, cancellationToken: ct));
+        await IgnoreNotFoundAsync(() =>
+            k8s.CoreV1.DeleteNamespacedServiceAsync(app.Name, Namespace, cancellationToken: ct));
+        await IgnoreNotFoundAsync(() =>
+            k8s.AppsV1.DeleteNamespacedDeploymentAsync(app.Name, Namespace, cancellationToken: ct));
+    }
+
+    // Deletion must be repeatable, including for apps whose build never created any objects
+    private static async Task IgnoreNotFoundAsync(Func<Task> delete)
+    {
+        try
+        {
+            await delete();
+        }
+        catch (HttpOperationException ex) when (ex.Response.StatusCode == HttpStatusCode.NotFound)
+        {
+        }
     }
 }
