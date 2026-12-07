@@ -1,12 +1,15 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 namespace SenCloud.Api.Services;
 
-// Runs a command-line program (git, docker, k3d) and returns its output.
-public class CommandRunner(ILogger<CommandRunner> logger)
+/// <summary>
+/// Runs command-line tools (git, docker, k3d) without a shell and returns their output.
+/// </summary>
+public partial class CommandRunner(ILogger<CommandRunner> logger)
 {
     public async Task<string> RunAsync(string fileName, IEnumerable<string> args,
-        string? workingDirectory = null, CancellationToken ct = default)
+        string? workingDirectory = null, Func<string, Task>? log = null, CancellationToken ct = default)
     {
         var psi = new ProcessStartInfo(fileName)
         {
@@ -18,10 +21,13 @@ public class CommandRunner(ILogger<CommandRunner> logger)
         foreach (var arg in args)
             psi.ArgumentList.Add(arg);
 
-        // Never let git stop and wait for a username/password (e.g. private repos)
+        // Fail fast instead of hanging on a credential prompt (e.g. private repositories)
         psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
 
-        logger.LogInformation("Running: {Command} {Args}", fileName, string.Join(' ', psi.ArgumentList));
+        var commandLine = $"{fileName} {string.Join(' ', psi.ArgumentList)}";
+        logger.LogInformation("Running: {CommandLine}", commandLine);
+        if (log is not null)
+            await log($"$ {commandLine}\n");
 
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException($"Could not start {fileName}");
@@ -42,6 +48,10 @@ public class CommandRunner(ILogger<CommandRunner> logger)
         var output = await stdout;
         var error = await stderr;
 
+        // Tools like docker write progress to stderr, so both streams belong in the build log
+        if (log is not null)
+            await log(AnsiCodes().Replace(output + error, ""));
+
         if (process.ExitCode != 0)
             throw new InvalidOperationException(
                 $"{fileName} failed (exit code {process.ExitCode}): {Tail(error.Length > 0 ? error : output)}");
@@ -49,7 +59,11 @@ public class CommandRunner(ILogger<CommandRunner> logger)
         return output.Trim();
     }
 
-    // Keep only the end of long error output — that's where the real error usually is
+    // Terminal colour codes (e.g. from k3d) are noise in a stored log
+    [GeneratedRegex(@"\x1B\[[0-9;]*[A-Za-z]")]
+    private static partial Regex AnsiCodes();
+    
+    // The end of the output is where tools usually report the actual error
     private static string Tail(string text, int max = 1000) =>
         text.Length <= max ? text.Trim() : text[^max..].Trim();
 }

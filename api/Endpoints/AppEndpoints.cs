@@ -6,11 +6,14 @@ using SenCloud.Api.Services;
 
 namespace SenCloud.Api.Endpoints;
 
-// Send either "image" (ready-made) or "gitUrl" (SenCloud builds it), not both
+/// <summary>Create an app from either a ready-made image or a Git repository (exactly one).</summary>
 public record CreateAppRequest(string Name, string? Image, string? GitUrl, int? Port);
 
 public static partial class AppEndpoints
 {
+    private static readonly DeploymentStatus[] InProgress =
+        [DeploymentStatus.Queued, DeploymentStatus.Building, DeploymentStatus.Deploying];
+
     [GeneratedRegex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")]
     private static partial Regex DnsLabel();
 
@@ -26,7 +29,6 @@ public static partial class AppEndpoints
                 ? Results.Ok(found)
                 : Results.NotFound());
 
-        // POST /apps — validate, save, then deploy (image) or queue a build (gitUrl)
         group.MapPost("/", async (CreateAppRequest request, SenCloudDbContext db,
             KubernetesDeployer deployer, BuildQueue buildQueue, ILogger<KubernetesDeployer> logger) =>
         {
@@ -60,20 +62,19 @@ public static partial class AppEndpoints
             var app = new App
             {
                 Name = request.Name,
-                Image = hasImage ? request.Image!.Trim() : "", // filled in after the build
+                Image = hasImage ? request.Image!.Trim() : "", // set by the build for Git apps
                 GitUrl = hasGitUrl ? request.GitUrl!.Trim() : null,
                 Port = port,
             };
             db.Apps.Add(app);
             await db.SaveChangesAsync();
 
-            if (hasGitUrl)
-                return await QueueBuildAsync(app, db, buildQueue, deployer);
-
-            return await DeployAndTrackAsync(app, db, deployer, logger, created: true);
+            return hasGitUrl
+                ? await QueueBuildAsync(app, db, buildQueue, deployer)
+                : await DeployImageAsync(app, db, deployer, logger, created: true);
         });
 
-        // POST /apps/{name}/deploy — redeploy, or rebuild from the latest commit for Git apps
+        // Git apps are rebuilt from the latest commit; image apps are re-applied
         group.MapPost("/{name}/deploy", async (string name, SenCloudDbContext db,
             KubernetesDeployer deployer, BuildQueue buildQueue, ILogger<KubernetesDeployer> logger) =>
         {
@@ -81,35 +82,47 @@ public static partial class AppEndpoints
             if (app is null)
                 return Results.NotFound();
 
-            if (app.GitUrl is not null)
-                return await QueueBuildAsync(app, db, buildQueue, deployer);
+            // One deployment at a time per app, so builds can't race each other
+            if (await db.Deployments.AnyAsync(d => d.AppId == app.Id && InProgress.Contains(d.Status)))
+                return Results.Conflict(new { error = $"A deployment of '{name}' is already in progress." });
 
-            return await DeployAndTrackAsync(app, db, deployer, logger, created: false);
+            return app.GitUrl is not null
+                ? await QueueBuildAsync(app, db, buildQueue, deployer)
+                : await DeployImageAsync(app, db, deployer, logger, created: false);
         });
     }
 
-    // Only allow absolute https URLs, so nobody can point SenCloud at local files or odd protocols
+    // Restricting to https blocks local paths (file://) and other protocols git would accept
     private static bool IsValidGitUrl(string url) =>
         url.Length <= 500
         && Uri.TryCreate(url, UriKind.Absolute, out var uri)
         && uri.Scheme == Uri.UriSchemeHttps;
 
-    // Put the app in the build queue and answer straight away: 202 Accepted
     private static async Task<IResult> QueueBuildAsync(App app, SenCloudDbContext db,
         BuildQueue buildQueue, KubernetesDeployer deployer)
     {
+        var deployment = new Deployment { AppId = app.Id };
+        db.Deployments.Add(deployment);
         app.Status = AppStatus.Building;
         await db.SaveChangesAsync();
-        await buildQueue.EnqueueAsync(app.Id);
 
-        var body = new { app, url = $"http://{deployer.HostFor(app)}" };
-        return Results.Accepted($"/apps/{app.Name}", body);
+        await buildQueue.EnqueueAsync(deployment.Id);
+
+        var body = new { app, deploymentId = deployment.Id, url = $"http://{deployer.HostFor(app)}" };
+        return Results.Accepted($"/apps/{app.Name}/deployments/{deployment.Id}", body);
     }
 
-    // Deploy a ready-made image now and keep the status in the database up to date
-    private static async Task<IResult> DeployAndTrackAsync(App app, SenCloudDbContext db,
+    private static async Task<IResult> DeployImageAsync(App app, SenCloudDbContext db,
         KubernetesDeployer deployer, ILogger logger, bool created)
     {
+        var deployment = new Deployment
+        {
+            AppId = app.Id,
+            Image = app.Image,
+            Status = DeploymentStatus.Deploying,
+            Log = $"Deploying {app.Image}\n",
+        };
+        db.Deployments.Add(deployment);
         app.Status = AppStatus.Deploying;
         await db.SaveChangesAsync();
 
@@ -117,11 +130,15 @@ public static partial class AppEndpoints
         {
             await deployer.DeployAsync(app);
             app.Status = AppStatus.Running;
+            deployment.MarkSucceeded();
+            deployment.Log += "Deployment succeeded\n";
             await db.SaveChangesAsync();
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Deploying app {AppName} failed", app.Name);
+            deployment.MarkFailed(ex.Message);
+            deployment.Log += $"Deployment failed: {ex.Message}\n";
             app.Status = AppStatus.Failed;
             await db.SaveChangesAsync();
             return Results.Problem(
@@ -130,7 +147,7 @@ public static partial class AppEndpoints
                 statusCode: StatusCodes.Status502BadGateway);
         }
 
-        var body = new { app, url = $"http://{deployer.HostFor(app)}" };
+        var body = new { app, deploymentId = deployment.Id, url = $"http://{deployer.HostFor(app)}" };
         return created ? Results.Created($"/apps/{app.Name}", body) : Results.Ok(body);
     }
 }
