@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using SenCloud.Api.Data;
 using SenCloud.Api.Endpoints;
 using SenCloud.Api.Services;
+using SenCloud.Api.Infrastructure;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -26,8 +27,14 @@ builder.Services.AddSingleton<CommandRunner>();
 builder.Services.AddScoped<ImageBuilder>();
 builder.Services.AddSingleton<BuildQueue>();
 builder.Services.AddHostedService<BuildWorker>();
+// Every error response uses the RFC 9110 ProblemDetails format, without stack traces
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<KubernetesExceptionHandler>();
 
 var app = builder.Build();
+
+app.UseExceptionHandler();
+app.UseStatusCodePages();
 
 if (app.Environment.IsDevelopment())
 {

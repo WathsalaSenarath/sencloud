@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import {
   ApiError,
+  deleteApp,
   fetchJson,
   isInProgress,
   redeployApp,
@@ -14,6 +15,7 @@ import {
 } from "@/lib/api";
 import { appUrl, duration, timeAgo } from "@/lib/format";
 import { DeploymentLog } from "./DeploymentLog";
+import { RuntimeLogs } from "./RuntimeLogs";
 import { StatusBadge } from "./StatusBadge";
 
 export function AppDetail() {
@@ -32,6 +34,9 @@ export function AppDetail() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [redeploying, setRedeploying] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const router = useRouter();
+  const { mutate } = useSWRConfig();
+  const [deleting, setDeleting] = useState(false);
 
   if (error) {
     const message =
@@ -69,6 +74,24 @@ export function AppDetail() {
     }
   }
 
+  async function handleDelete() {
+    const confirmed = window.confirm(
+      `Delete "${name}"? It will be removed from Kubernetes along with its deployment history.`,
+    );
+    if (!confirmed) return;
+
+    setDeleting(true);
+    setActionError(null);
+    try {
+      await deleteApp(name);
+      await mutate("/apps");
+      router.push("/");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Delete failed.");
+      setDeleting(false);
+    }
+  }
+
   return (
     <div className="space-y-8">
       <Link href="/" className="text-sm text-blue-600 hover:underline dark:text-blue-400">
@@ -81,13 +104,22 @@ export function AppDetail() {
             <h1 className="text-2xl font-semibold">{app.name}</h1>
             <StatusBadge status={app.status} />
           </div>
-          <button
-            onClick={handleRedeploy}
-            disabled={busy || redeploying}
-            className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-          >
-            {busy ? "Deploying…" : "Redeploy"}
-          </button>
+          <div className="flex gap-2">
+            <button
+              onClick={handleRedeploy}
+              disabled={busy || redeploying || deleting}
+              className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {busy ? "Deploying…" : "Redeploy"}
+            </button>
+            <button
+              onClick={handleDelete}
+              disabled={busy || deleting}
+              className="rounded-md border border-red-300 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/40"
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </button>
+          </div>
         </div>
         {actionError && <p className="text-sm text-red-600">{actionError}</p>}
         <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
@@ -153,6 +185,11 @@ export function AppDetail() {
             <p className="text-sm text-zinc-500">Select a deployment to see its log.</p>
           )}
         </div>
+      </section>
+
+      <section>
+        <h2 className="mb-3 text-lg font-semibold">Runtime logs</h2>
+        <RuntimeLogs appName={app.name} running={app.status === "Running"} />
       </section>
     </div>
   );

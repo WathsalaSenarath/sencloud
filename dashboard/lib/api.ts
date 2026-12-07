@@ -86,3 +86,7 @@ export async function redeployApp(name: string): Promise<void> {
 export function isInProgress(status: AppStatus | DeploymentStatus): boolean {
   return status === "Queued" || status === "Building" || status === "Deploying";
 }
+
+export async function deleteApp(name: string): Promise<void> {
+  await send(`/apps/${encodeURIComponent(name)}`, { method: "DELETE" });
+}
