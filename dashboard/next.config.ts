@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
+const apiUrl = process.env.SENCLOUD_API_URL ?? "http://localhost:5196";
+
 const nextConfig: NextConfig = {
-  /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {
@@ -11,6 +12,10 @@ const nextConfig: NextConfig = {
         as: "*.css",
       },
     },
+  },
+  // Same-origin proxy to the SenCloud Engine, so the browser needs no CORS setup
+  async rewrites() {
+    return [{ source: "/api/:path*", destination: `${apiUrl}/:path*` }];
   },
 };
 
