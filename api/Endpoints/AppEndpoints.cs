@@ -2,11 +2,12 @@ using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using SenCloud.Api.Data;
 using SenCloud.Api.Models;
-using SenCloud.Api.Services; 
+using SenCloud.Api.Services;
 
 namespace SenCloud.Api.Endpoints;
 
-public record CreateAppRequest(string Name, string Image, int? Port);
+// Send either "image" (ready-made) or "gitUrl" (SenCloud builds it), not both
+public record CreateAppRequest(string Name, string? Image, string? GitUrl, int? Port);
 
 public static partial class AppEndpoints
 {
@@ -25,17 +26,26 @@ public static partial class AppEndpoints
                 ? Results.Ok(found)
                 : Results.NotFound());
 
-        // POST /apps — validate, save, then deploy
+        // POST /apps — validate, save, then deploy (image) or queue a build (gitUrl)
         group.MapPost("/", async (CreateAppRequest request, SenCloudDbContext db,
-            KubernetesDeployer deployer, ILogger<KubernetesDeployer> logger) => 
+            KubernetesDeployer deployer, BuildQueue buildQueue, ILogger<KubernetesDeployer> logger) =>
         {
             var errors = new Dictionary<string, string[]>();
 
             if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 63 || !DnsLabel().IsMatch(request.Name))
                 errors["name"] = ["Use 1-63 lowercase letters, digits or '-', starting and ending with a letter or digit."];
 
-            if (string.IsNullOrWhiteSpace(request.Image) || request.Image.Length > 255)
-                errors["image"] = ["Image is required (max 255 characters), e.g. 'nginx' or 'nginx:1.27'."];
+            var hasImage = !string.IsNullOrWhiteSpace(request.Image);
+            var hasGitUrl = !string.IsNullOrWhiteSpace(request.GitUrl);
+
+            if (hasImage == hasGitUrl)
+                errors["source"] = ["Send either 'image' or 'gitUrl' (exactly one)."];
+
+            if (hasImage && request.Image!.Length > 255)
+                errors["image"] = ["Image can be at most 255 characters, e.g. 'nginx' or 'nginx:1.27'."];
+
+            if (hasGitUrl && !IsValidGitUrl(request.GitUrl!))
+                errors["gitUrl"] = ["Use a public https URL, e.g. 'https://github.com/user/repo' (max 500 characters)."];
 
             var port = request.Port ?? 80;
             if (port is < 1 or > 65535)
@@ -47,26 +57,56 @@ public static partial class AppEndpoints
             if (await db.Apps.AnyAsync(a => a.Name == request.Name))
                 return Results.Conflict(new { error = $"An app named '{request.Name}' already exists." });
 
-            var app = new App { Name = request.Name, Image = request.Image.Trim(), Port = port };
+            var app = new App
+            {
+                Name = request.Name,
+                Image = hasImage ? request.Image!.Trim() : "", // filled in after the build
+                GitUrl = hasGitUrl ? request.GitUrl!.Trim() : null,
+                Port = port,
+            };
             db.Apps.Add(app);
             await db.SaveChangesAsync();
 
-            return await DeployAndTrackAsync(app, db, deployer, logger, created: true); 
+            if (hasGitUrl)
+                return await QueueBuildAsync(app, db, buildQueue, deployer);
+
+            return await DeployAndTrackAsync(app, db, deployer, logger, created: true);
         });
 
-        //POST /apps/{name}/deploy — (re)deploy an app that already exists
+        // POST /apps/{name}/deploy — redeploy, or rebuild from the latest commit for Git apps
         group.MapPost("/{name}/deploy", async (string name, SenCloudDbContext db,
-            KubernetesDeployer deployer, ILogger<KubernetesDeployer> logger) =>
+            KubernetesDeployer deployer, BuildQueue buildQueue, ILogger<KubernetesDeployer> logger) =>
         {
             var app = await db.Apps.FirstOrDefaultAsync(a => a.Name == name);
             if (app is null)
                 return Results.NotFound();
 
+            if (app.GitUrl is not null)
+                return await QueueBuildAsync(app, db, buildQueue, deployer);
+
             return await DeployAndTrackAsync(app, db, deployer, logger, created: false);
         });
     }
 
-    // deploy to Kubernetes and keep the status in the database up to date
+    // Only allow absolute https URLs, so nobody can point SenCloud at local files or odd protocols
+    private static bool IsValidGitUrl(string url) =>
+        url.Length <= 500
+        && Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Scheme == Uri.UriSchemeHttps;
+
+    // Put the app in the build queue and answer straight away: 202 Accepted
+    private static async Task<IResult> QueueBuildAsync(App app, SenCloudDbContext db,
+        BuildQueue buildQueue, KubernetesDeployer deployer)
+    {
+        app.Status = AppStatus.Building;
+        await db.SaveChangesAsync();
+        await buildQueue.EnqueueAsync(app.Id);
+
+        var body = new { app, url = $"http://{deployer.HostFor(app)}" };
+        return Results.Accepted($"/apps/{app.Name}", body);
+    }
+
+    // Deploy a ready-made image now and keep the status in the database up to date
     private static async Task<IResult> DeployAndTrackAsync(App app, SenCloudDbContext db,
         KubernetesDeployer deployer, ILogger logger, bool created)
     {
