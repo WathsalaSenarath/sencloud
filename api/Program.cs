@@ -36,5 +36,6 @@ if (app.Environment.IsDevelopment())
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapAppEndpoints();
+app.MapDeploymentEndpoints();
 
 app.Run();
