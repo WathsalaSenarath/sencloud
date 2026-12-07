@@ -21,6 +21,12 @@ builder.Services.AddSingleton<IKubernetes>(_ =>
     new Kubernetes(KubernetesClientConfiguration.BuildDefaultConfig()));
 builder.Services.AddScoped<KubernetesDeployer>();
 
+// Building apps from Git: run commands, build images, queue and background worker
+builder.Services.AddSingleton<CommandRunner>();
+builder.Services.AddScoped<ImageBuilder>();
+builder.Services.AddSingleton<BuildQueue>();
+builder.Services.AddHostedService<BuildWorker>();
+
 var app = builder.Build();
 
 if (app.Environment.IsDevelopment())

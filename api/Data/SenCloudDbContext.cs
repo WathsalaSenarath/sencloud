@@ -14,6 +14,7 @@ public class SenCloudDbContext(DbContextOptions<SenCloudDbContext> options) : Db
             e.HasIndex(a => a.Name).IsUnique();          // no two apps with the same name/URL
             e.Property(a => a.Name).HasMaxLength(63);    // Kubernetes name limit
             e.Property(a => a.Image).HasMaxLength(255);
+            e.Property(a => a.GitUrl).HasMaxLength(500);
             e.Property(a => a.Status).HasConversion<string>().HasMaxLength(20); // store "Running", not 2
         });
     }

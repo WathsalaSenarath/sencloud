@@ -31,6 +31,10 @@ namespace SenCloud.Api.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("GitUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<string>("Image")
                         .IsRequired()
                         .HasMaxLength(255)

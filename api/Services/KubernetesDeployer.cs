@@ -15,15 +15,13 @@ public class KubernetesDeployer(IKubernetes k8s, IConfiguration config)
     public string HostFor(App app) => $"{app.Name}.{BaseDomain}";
 
     public async Task DeployAsync(App app, CancellationToken ct = default)
-    {
-        // Labels: name tags that connect the Deployment, its pods and the Service
+    {        
         var labels = new Dictionary<string, string>
         {
             ["app.kubernetes.io/name"] = app.Name,
             ["app.kubernetes.io/managed-by"] = "sencloud",
         };
 
-        // 0. Namespace: a "folder" in the cluster that holds all SenCloud apps
         var ns = new V1Namespace
         {
             ApiVersion = "v1",
@@ -34,7 +32,7 @@ public class KubernetesDeployer(IKubernetes k8s, IConfiguration config)
             new V1Patch(ns, V1Patch.PatchType.ApplyPatch), Namespace,
             fieldManager: FieldManager, force: true, cancellationToken: ct);
 
-        // 1. Deployment: "run this image, keep 1 copy alive"
+        // Deployment
         var deployment = new V1Deployment
         {
             ApiVersion = "apps/v1",
@@ -66,7 +64,7 @@ public class KubernetesDeployer(IKubernetes k8s, IConfiguration config)
             new V1Patch(deployment, V1Patch.PatchType.ApplyPatch), app.Name, Namespace,
             fieldManager: FieldManager, force: true, cancellationToken: ct);
 
-        // 2. Service: a stable address that sends traffic to pods with these labels
+        // Service
         var service = new V1Service
         {
             ApiVersion = "v1",
@@ -82,7 +80,7 @@ public class KubernetesDeployer(IKubernetes k8s, IConfiguration config)
             new V1Patch(service, V1Patch.PatchType.ApplyPatch), app.Name, Namespace,
             fieldManager: FieldManager, force: true, cancellationToken: ct);
 
-        // 3. Ingress: route <name>.127.0.0.1.nip.io to the Service, through Traefik
+        // Ingress: route url to the Service, through Traefik
         var ingress = new V1Ingress
         {
             ApiVersion = "networking.k8s.io/v1",
