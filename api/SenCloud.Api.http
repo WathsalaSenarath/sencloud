@@ -1,6 +1,25 @@
-@SenCloud.Api_HostAddress = http://localhost:5196
+@api = http://localhost:5196
 
-GET {{SenCloud.Api_HostAddress}}/weatherforecast/
-Accept: application/json
+### List apps
+GET {{api}}/apps
 
-###
+### Deploy a ready-made image
+POST {{api}}/apps
+Content-Type: application/json
+
+{ "name": "hello", "image": "nginx" }
+
+### Deploy from Git
+POST {{api}}/apps
+Content-Type: application/json
+
+{ "name": "sample-git", "gitUrl": "https://github.com/WathsalaSenarath/sencloud-sample-app" }
+
+### Deployment history
+GET {{api}}/apps/sample-git/deployments
+
+### Runtime logs
+GET {{api}}/apps/sample-git/logs?tail=50
+
+### Delete an app
+DELETE {{api}}/apps/hello
