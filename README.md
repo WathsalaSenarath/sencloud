@@ -8,6 +8,8 @@
 
 **A self-hosted deployment platform: give it a Git repository, get a live URL on Kubernetes.**
 
+![SenCloud demo: deploying an app from a Git URL](docs/images/demo.gif)
+
 SenCloud clones your repository, builds a Docker image from its `Dockerfile`, loads it into a Kubernetes cluster and exposes it at `http://<app>.127.0.0.1.nip.io`, while recording every deployment with its full build log. It's a small, local version of what platforms like Heroku do behind the scenes, built to learn cloud-native engineering end to end.
 
 ## Features
@@ -20,6 +22,12 @@ SenCloud clones your repository, builds a Docker image from its `Dockerfile`, lo
 - **Runtime logs**: the running app's output, read from Kubernetes.
 - **Safe redeploys**: a failed redeploy leaves the previous version serving traffic.
 - **Clean errors**: every error is an RFC 9110 ProblemDetails response; Kubernetes outages return `502`.
+
+## Screenshots
+
+| Apps | App details, history and build log |
+|---|---|
+| ![SenCloud dashboard](docs/images/dashboard.jpg) | ![App detail page](docs/images/app-detail.jpg) |
 
 ## Architecture
 
